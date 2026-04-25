@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo, useRef } from 'react'
 import { useStore, getCachedImage, ensureImageCached, reuseConfig, editOutputs, removeTask } from '../store'
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
 import { formatImageRatio } from '../lib/size'
+import { getApiModeLabel } from '../types'
 
 export default function DetailModal() {
   const tasks = useStore((s) => s.tasks)
@@ -377,6 +378,11 @@ export default function DetailModal() {
               参数配置
             </h3>
             <div className="grid grid-cols-2 gap-2 text-xs mb-4">
+              <div className="bg-gray-50 dark:bg-white/[0.03] rounded-lg px-3 py-2">
+                <span className="text-gray-400 dark:text-gray-500">接口模式</span>
+                <br />
+                <span className="text-gray-700 dark:text-gray-300 font-medium">{getApiModeLabel(task.params.api_mode)}</span>
+              </div>
               <div className="bg-gray-50 dark:bg-white/[0.03] rounded-lg px-3 py-2">
                 <span className="text-gray-400 dark:text-gray-500">尺寸</span>
                 <br />

@@ -17,8 +17,21 @@ function loadDevProxyConfig() {
   }
 }
 
+function loadAllowedPreviewHosts() {
+  const hosts = new Set(['localhost', '127.0.0.1', 'image.lllz.us'])
+
+  const raw = process.env.ALLOWED_HOSTS || process.env.PREVIEW_ALLOWED_HOSTS || ''
+  for (const item of raw.split(',')) {
+    const host = item.trim()
+    if (host) hosts.add(host)
+  }
+
+  return Array.from(hosts)
+}
+
 export default defineConfig(({ command }) => {
   const devProxyConfig = command === 'serve' ? loadDevProxyConfig() : null
+  const allowedPreviewHosts = loadAllowedPreviewHosts()
 
   return {
     plugins: [react()],
@@ -44,6 +57,10 @@ export default defineConfig(({ command }) => {
               },
             }
           : undefined,
+    },
+    preview: {
+      host: true,
+      allowedHosts: allowedPreviewHosts,
     },
   }
 })

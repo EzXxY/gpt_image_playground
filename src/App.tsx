@@ -18,7 +18,7 @@ export default function App() {
 
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search)
-    const nextSettings: { baseUrl?: string; apiKey?: string } = {}
+    const nextSettings: { baseUrl?: string; apiKey?: string; model?: string } = {}
 
     const apiUrlParam = searchParams.get('apiUrl')
     if (apiUrlParam !== null) {
@@ -30,11 +30,17 @@ export default function App() {
       nextSettings.apiKey = apiKeyParam.trim()
     }
 
+    const modelParam = searchParams.get('model')
+    if (modelParam !== null) {
+      nextSettings.model = modelParam.trim()
+    }
+
     if (Object.keys(nextSettings).length > 0) {
       setSettings(nextSettings)
 
       searchParams.delete('apiUrl')
       searchParams.delete('apiKey')
+      searchParams.delete('model')
 
       const nextSearch = searchParams.toString()
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`

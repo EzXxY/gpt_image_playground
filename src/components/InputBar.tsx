@@ -415,13 +415,18 @@ export default function InputBar() {
       <label className="flex flex-col gap-0.5">
         <span className="text-gray-400 dark:text-gray-500 ml-1">数量</span>
         <input
-          value={nInput}
+          value={params.api_mode === 'responses' ? '1' : nInput}
           onChange={(e) => setNInput(e.target.value)}
           onBlur={commitN}
+          disabled={params.api_mode === 'responses'}
           type="number"
           min={1}
           max={4}
-          className="px-3 py-1.5 rounded-xl border border-gray-200/60 dark:border-white/[0.08] bg-white/50 dark:bg-white/[0.03] focus:outline-none text-xs transition-all duration-200 shadow-sm"
+          className={`px-3 py-1.5 rounded-xl border border-gray-200/60 dark:border-white/[0.08] focus:outline-none text-xs transition-all duration-200 shadow-sm ${
+            params.api_mode === 'responses'
+              ? 'bg-gray-100/50 dark:bg-white/[0.05] opacity-50 cursor-not-allowed'
+              : 'bg-white/50 dark:bg-white/[0.03]'
+          }`}
         />
       </label>
     </div>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { TaskRecord } from '../types'
+import { getApiModeLabel } from '../types'
 import { useStore, getCachedImage, ensureImageCached } from '../store'
 import { formatImageRatio } from '../lib/size'
 
@@ -202,15 +203,18 @@ export default function TaskCard({
             {/* 参数：横向滚动 */}
             <div className="flex overflow-x-auto hide-scrollbar gap-1.5 whitespace-nowrap mask-edge-r min-w-0 pr-2">
               <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/[0.04] text-gray-500 dark:text-gray-400 flex-shrink-0">
+                {getApiModeLabel(task.params.api_mode)}
+              </span>
+              <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/[0.04] text-gray-500 dark:text-gray-400 flex-shrink-0">
                 {task.params.quality}
               </span>
-                <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/[0.04] text-gray-500 dark:text-gray-400 flex-shrink-0">
-                  {task.params.size}
-                </span>
-                <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/[0.04] text-gray-500 dark:text-gray-400 flex-shrink-0">
-                  {task.params.output_format}
-                </span>
-              </div>
+              <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/[0.04] text-gray-500 dark:text-gray-400 flex-shrink-0">
+                {task.params.size}
+              </span>
+              <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/[0.04] text-gray-500 dark:text-gray-400 flex-shrink-0">
+                {task.params.output_format}
+              </span>
+            </div>
             {/* 操作按钮 */}
             <div
               className="flex gap-1 justify-end flex-shrink-0"

@@ -55,6 +55,92 @@ export interface CallApiResult {
   images: string[]
 }
 
+async function buildImageFormData(settings: AppSettings, prompt: string, params: TaskParams, inputImageDataUrls: string[]) {
+  const formData = new FormData()
+  formData.append('model', settings.model)
+  formData.append('prompt', prompt)
+  formData.append('size', params.size)
+  formData.append('quality', params.quality)
+  formData.append('output_format', params.output_format)
+  formData.append('moderation', params.moderation)
+
+  if (params.output_format !== 'png' && params.output_compression != null) {
+    formData.append('output_compression', String(params.output_compression))
+  }
+
+  for (let i = 0; i < inputImageDataUrls.length; i++) {
+    const dataUrl = inputImageDataUrls[i]
+    const resp = await fetch(dataUrl)
+    const blob = await resp.blob()
+    const ext = blob.type.split('/')[1] || 'png'
+    formData.append('image[]', blob, `input-${i + 1}.${ext}`)
+  }
+
+  return formData
+}
+
+async function parseImageApiResponse(response: Response, fallbackMime: string, signal: AbortSignal): Promise<CallApiResult> {
+  const payload = await response.json() as ImageApiResponse
+  const data = payload.data
+  if (!Array.isArray(data) || !data.length) {
+    throw new Error('接口未返回图片数据')
+  }
+
+  const images: string[] = []
+  for (const item of data) {
+    const b64 = item.b64_json
+    if (b64) {
+      images.push(normalizeBase64Image(b64, fallbackMime))
+      continue
+    }
+
+    if (isHttpUrl(item.url)) {
+      images.push(await fetchImageUrlAsDataUrl(item.url, fallbackMime, signal))
+    }
+  }
+
+  if (!images.length) {
+    throw new Error('接口未返回可用图片数据')
+  }
+
+  return { images }
+}
+
+async function parseResponsesApiResponse(response: Response, fallbackMime: string): Promise<CallApiResult> {
+  const payload = await response.json() as {
+    output?: Array<{ type?: string; result?: string }>
+  }
+
+  const images = (payload.output || [])
+    .filter((item) => item?.type === 'image_generation_call' && typeof item.result === 'string' && item.result)
+    .map((item) => normalizeBase64Image(item.result as string, fallbackMime))
+
+  if (!images.length) {
+    throw new Error('Responses API 未返回图片数据')
+  }
+
+  return { images }
+}
+
+async function extractErrorMessage(response: Response): Promise<string> {
+  let errorMsg = `HTTP ${response.status}`
+  try {
+    const errJson = await response.json() as {
+      error?: { message?: string }
+      message?: string
+    }
+    if (errJson.error?.message) errorMsg = errJson.error.message
+    else if (errJson.message) errorMsg = errJson.message
+  } catch {
+    try {
+      errorMsg = await response.text()
+    } catch {
+      /* ignore */
+    }
+  }
+  return errorMsg
+}
+
 export async function callImageApi(opts: CallApiOptions): Promise<CallApiResult> {
   const { settings, prompt, params, inputImageDataUrls } = opts
   const isEdit = inputImageDataUrls.length > 0
@@ -72,26 +158,62 @@ export async function callImageApi(opts: CallApiOptions): Promise<CallApiResult>
   try {
     let response: Response
 
-    if (isEdit) {
-      const formData = new FormData()
-      formData.append('model', settings.model)
-      formData.append('prompt', prompt)
-      formData.append('size', params.size)
-      formData.append('quality', params.quality)
-      formData.append('output_format', params.output_format)
-      formData.append('moderation', params.moderation)
+    if (params.api_mode === 'responses') {
+      const content: Array<Record<string, unknown>> = [
+        { type: 'input_text', text: prompt || ' ' },
+      ]
+
+      for (const dataUrl of inputImageDataUrls) {
+        content.push({
+          type: 'input_image',
+          image_url: dataUrl,
+          detail: 'high',
+        })
+      }
+
+      const tool: Record<string, unknown> = {
+        type: 'image_generation',
+        size: params.size,
+        quality: params.quality,
+        moderation: params.moderation,
+        output_format: params.output_format,
+      }
 
       if (params.output_format !== 'png' && params.output_compression != null) {
-        formData.append('output_compression', String(params.output_compression))
+        tool.output_compression = params.output_compression
       }
 
-      for (let i = 0; i < inputImageDataUrls.length; i++) {
-        const dataUrl = inputImageDataUrls[i]
-        const resp = await fetch(dataUrl)
-        const blob = await resp.blob()
-        const ext = blob.type.split('/')[1] || 'png'
-        formData.append('image[]', blob, `input-${i + 1}.${ext}`)
+      if (isEdit) {
+        tool.action = 'edit'
       }
+
+      const body: Record<string, unknown> = {
+        model: settings.model,
+        input: [
+          {
+            role: 'user',
+            content,
+          },
+        ],
+        tools: [tool],
+      }
+
+      if (!isEdit && params.n > 1) {
+        body.n = params.n
+      }
+
+      response = await fetch(buildApiUrl(settings.baseUrl, 'responses', proxyConfig), {
+        method: 'POST',
+        headers: {
+          ...requestHeaders,
+          'Content-Type': 'application/json',
+        },
+        cache: 'no-store',
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      })
+    } else if (isEdit) {
+      const formData = await buildImageFormData(settings, prompt, params, inputImageDataUrls)
 
       response = await fetch(buildApiUrl(settings.baseUrl, 'images/edits', proxyConfig), {
         method: 'POST',
@@ -130,45 +252,14 @@ export async function callImageApi(opts: CallApiOptions): Promise<CallApiResult>
     }
 
     if (!response.ok) {
-      let errorMsg = `HTTP ${response.status}`
-      try {
-        const errJson = await response.json()
-        if (errJson.error?.message) errorMsg = errJson.error.message
-        else if (errJson.message) errorMsg = errJson.message
-      } catch {
-        try {
-          errorMsg = await response.text()
-        } catch {
-          /* ignore */
-        }
-      }
-      throw new Error(errorMsg)
+      throw new Error(await extractErrorMessage(response))
     }
 
-    const payload = await response.json() as ImageApiResponse
-    const data = payload.data
-    if (!Array.isArray(data) || !data.length) {
-      throw new Error('接口未返回图片数据')
+    if (params.api_mode === 'responses') {
+      return parseResponsesApiResponse(response, mime)
     }
 
-    const images: string[] = []
-    for (const item of data) {
-      const b64 = item.b64_json
-      if (b64) {
-        images.push(normalizeBase64Image(b64, mime))
-        continue
-      }
-
-      if (isHttpUrl(item.url)) {
-        images.push(await fetchImageUrlAsDataUrl(item.url, mime, controller.signal))
-      }
-    }
-
-    if (!images.length) {
-      throw new Error('接口未返回可用图片数据')
-    }
-
-    return { images }
+    return parseImageApiResponse(response, mime, controller.signal)
   } finally {
     clearTimeout(timeoutId)
   }

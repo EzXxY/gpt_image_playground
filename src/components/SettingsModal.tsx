@@ -1,36 +1,41 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { normalizeBaseUrl } from '../lib/api'
 import { useStore, exportData, importData, clearAllData } from '../store'
-import { DEFAULT_SETTINGS, type AppSettings } from '../types'
+import { API_MODE_OPTIONS, DEFAULT_SETTINGS, maskDefaultSettings, type AppSettings, type ApiMode, normalizeApiMode, resolveAppSettings } from '../types'
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
+import Select from './Select'
 
 export default function SettingsModal() {
   const showSettings = useStore((s) => s.showSettings)
   const setShowSettings = useStore((s) => s.setShowSettings)
   const settings = useStore((s) => s.settings)
   const setSettings = useStore((s) => s.setSettings)
+  const params = useStore((s) => s.params)
+  const setParams = useStore((s) => s.setParams)
   const setConfirmDialog = useStore((s) => s.setConfirmDialog)
   const importInputRef = useRef<HTMLInputElement>(null)
-  const [draft, setDraft] = useState<AppSettings>(settings)
+  const [draft, setDraft] = useState<AppSettings>(maskDefaultSettings(settings))
+  const [apiModeDraft, setApiModeDraft] = useState<ApiMode>(normalizeApiMode(params.api_mode))
   const [timeoutInput, setTimeoutInput] = useState(String(settings.timeout))
   const [showApiKey, setShowApiKey] = useState(false)
 
   useEffect(() => {
     if (showSettings) {
-      setDraft(settings)
+      setDraft(maskDefaultSettings(settings))
+      setApiModeDraft(normalizeApiMode(params.api_mode))
       setTimeoutInput(String(settings.timeout))
     }
-  }, [showSettings, settings])
+  }, [showSettings, settings, params.api_mode])
 
   const commitSettings = (nextDraft: AppSettings) => {
-    const normalizedDraft = {
+    const normalizedDraft = resolveAppSettings({
       ...nextDraft,
-      baseUrl: normalizeBaseUrl(nextDraft.baseUrl.trim() || DEFAULT_SETTINGS.baseUrl),
+      baseUrl: nextDraft.baseUrl.trim() ? normalizeBaseUrl(nextDraft.baseUrl.trim()) : '',
       apiKey: nextDraft.apiKey,
-      model: nextDraft.model.trim() || DEFAULT_SETTINGS.model,
+      model: nextDraft.model.trim(),
       timeout: Number(nextDraft.timeout) || DEFAULT_SETTINGS.timeout,
-    }
-    setDraft(normalizedDraft)
+    })
+    setDraft(maskDefaultSettings(normalizedDraft))
     setSettings(normalizedDraft)
   }
 
@@ -43,6 +48,7 @@ export default function SettingsModal() {
           ? DEFAULT_SETTINGS.timeout
           : nextTimeout,
     })
+    setParams({ api_mode: normalizeApiMode(apiModeDraft) })
     setShowSettings(false)
   }
 
@@ -71,7 +77,7 @@ export default function SettingsModal() {
         onClick={handleClose}
       />
       <div
-        className="relative z-10 w-full max-w-md rounded-3xl border border-white/50 bg-white/95 p-5 shadow-2xl ring-1 ring-black/5 animate-modal-in dark:border-white/[0.08] dark:bg-gray-900/95 dark:ring-white/10 overflow-y-auto max-h-[85vh] custom-scrollbar"
+        className="relative z-10 w-full max-w-md rounded-3xl border border-white/50 bg-white/95 p-5 shadow-2xl ring-1 ring-black/5 animate-modal-in dark:border-white/[0.08] dark:bg-gray-900/95 dark:ring-white/10 overflow-y-auto max-h-[92vh] sm:max-h-[90vh] custom-scrollbar"
       >
         <div className="mb-5 flex items-center justify-between gap-4">
           <h3 className="text-base font-semibold text-gray-800 dark:text-gray-100 flex items-center gap-2">
@@ -111,7 +117,7 @@ export default function SettingsModal() {
                   onChange={(e) => setDraft((prev) => ({ ...prev, baseUrl: e.target.value }))}
                   onBlur={(e) => commitSettings({ ...draft, baseUrl: e.target.value })}
                   type="text"
-                  placeholder={DEFAULT_SETTINGS.baseUrl}
+                  placeholder="留空则使用站点默认 API URL"
                   className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none transition focus:border-blue-300 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
                 />
                 <div className="mt-1 text-[10px] text-gray-400 dark:text-gray-500">
@@ -163,7 +169,17 @@ export default function SettingsModal() {
                   onChange={(e) => setDraft((prev) => ({ ...prev, model: e.target.value }))}
                   onBlur={(e) => commitSettings({ ...draft, model: e.target.value })}
                   type="text"
-                  placeholder="gpt-image-2"
+                  placeholder="留空则使用站点默认模型"
+                  className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none transition focus:border-blue-300 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
+                />
+              </label>
+
+              <label className="block">
+                <span className="block text-xs text-gray-500 dark:text-gray-400 mb-1">接口模式</span>
+                <Select
+                  value={apiModeDraft}
+                  onChange={(val) => setApiModeDraft(normalizeApiMode(val))}
+                  options={API_MODE_OPTIONS}
                   className="w-full rounded-xl border border-gray-200/70 bg-white/60 px-3 py-2 text-sm text-gray-700 outline-none transition focus:border-blue-300 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-gray-200 dark:focus:border-blue-500/50"
                 />
               </label>

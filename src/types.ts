@@ -1,3 +1,5 @@
+import { normalizeBaseUrl } from './lib/devProxy'
+
 // ===== 设置 =====
 
 export interface AppSettings {
@@ -7,18 +9,63 @@ export interface AppSettings {
   timeout: number
 }
 
-const DEFAULT_BASE_URL = import.meta.env.VITE_DEFAULT_API_URL?.trim() || 'https://api.openai.com'
-
-export const DEFAULT_SETTINGS: AppSettings = {
-  baseUrl: DEFAULT_BASE_URL,
-  apiKey: '',
-  model: 'gpt-image-2',
-  timeout: 300,
-}
-
 // ===== 任务参数 =====
 
+export type ApiMode = 'images' | 'responses'
+
+export function normalizeApiMode(value: unknown): ApiMode {
+  return value === 'responses' ? 'responses' : 'images'
+}
+
+export function getApiModeLabel(value: unknown): string {
+  return normalizeApiMode(value) === 'responses' ? 'Responses API' : 'Images API'
+}
+
+export const API_MODE_OPTIONS: Array<{ label: string; value: ApiMode }> = [
+  { label: 'Images API', value: 'images' },
+  { label: 'Responses API', value: 'responses' },
+]
+
+const DEFAULT_TIMEOUT = 300
+const DEFAULT_BASE_URL = normalizeBaseUrl(import.meta.env.VITE_DEFAULT_API_URL?.trim() || 'https://api.openai.com')
+const DEFAULT_API_KEY = import.meta.env.VITE_DEFAULT_API_KEY?.trim() || ''
+const DEFAULT_MODEL = import.meta.env.VITE_DEFAULT_MODEL?.trim() || 'gpt-image-2'
+const DEFAULT_API_MODE = normalizeApiMode(import.meta.env.VITE_DEFAULT_API_MODE || 'responses')
+
+export function resolveAppSettings(input?: Partial<AppSettings> | null): AppSettings {
+  const rawApiKey = typeof input?.apiKey === 'string' ? input.apiKey.trim() : ''
+  const useDefaultProfile = !rawApiKey || rawApiKey === DEFAULT_API_KEY
+  const nextTimeout = Number(input?.timeout)
+
+  return {
+    baseUrl: useDefaultProfile
+      ? DEFAULT_BASE_URL
+      : normalizeBaseUrl(typeof input?.baseUrl === 'string' ? input.baseUrl.trim() : DEFAULT_BASE_URL) || DEFAULT_BASE_URL,
+    apiKey: rawApiKey || DEFAULT_API_KEY,
+    model: useDefaultProfile
+      ? DEFAULT_MODEL
+      : typeof input?.model === 'string' && input.model.trim()
+        ? input.model.trim()
+        : DEFAULT_MODEL,
+    timeout: Number.isFinite(nextTimeout) && nextTimeout > 0 ? nextTimeout : DEFAULT_TIMEOUT,
+  }
+}
+
+export const DEFAULT_SETTINGS: AppSettings = resolveAppSettings()
+
+export function maskDefaultSettings(input?: Partial<AppSettings> | null): AppSettings {
+  const resolved = resolveAppSettings(input)
+
+  return {
+    baseUrl: resolved.baseUrl === DEFAULT_SETTINGS.baseUrl ? '' : resolved.baseUrl,
+    apiKey: resolved.apiKey === DEFAULT_SETTINGS.apiKey ? '' : resolved.apiKey,
+    model: resolved.model === DEFAULT_SETTINGS.model ? '' : resolved.model,
+    timeout: resolved.timeout,
+  }
+}
+
 export interface TaskParams {
+  api_mode: ApiMode
   size: string
   quality: 'auto' | 'low' | 'medium' | 'high'
   output_format: 'png' | 'jpeg' | 'webp'
@@ -27,14 +74,34 @@ export interface TaskParams {
   n: number
 }
 
-export const DEFAULT_PARAMS: TaskParams = {
-  size: 'auto',
-  quality: 'auto',
-  output_format: 'png',
-  output_compression: null,
-  moderation: 'auto',
-  n: 1,
+export function resolveTaskParams(input?: Partial<TaskParams> | null): TaskParams {
+  const quality = input?.quality
+  const outputFormat = input?.output_format
+  const moderation = input?.moderation
+  const nextCompression = Number(input?.output_compression)
+  const nextN = Number(input?.n)
+
+  return {
+    api_mode: normalizeApiMode(input?.api_mode ?? DEFAULT_API_MODE),
+    size: typeof input?.size === 'string' && input.size.trim() ? input.size.trim() : 'auto',
+    quality:
+      quality === 'low' || quality === 'medium' || quality === 'high' || quality === 'auto'
+        ? quality
+        : 'auto',
+    output_format:
+      outputFormat === 'jpeg' || outputFormat === 'webp' || outputFormat === 'png'
+        ? outputFormat
+        : 'png',
+    output_compression:
+      Number.isFinite(nextCompression)
+        ? Math.max(0, Math.min(100, Math.floor(nextCompression)))
+        : null,
+    moderation: moderation === 'low' || moderation === 'auto' ? moderation : 'auto',
+    n: Number.isFinite(nextN) && nextN >= 1 ? Math.floor(nextN) : 1,
+  }
 }
+
+export const DEFAULT_PARAMS: TaskParams = resolveTaskParams({ api_mode: DEFAULT_API_MODE })
 
 // ===== 输入图片（UI 层面） =====
 
@@ -107,6 +174,7 @@ export interface ExportData {
   version: number
   exportedAt: string
   settings: AppSettings
+  params?: Partial<TaskParams>
   tasks: TaskRecord[]
   /** imageId → 图片信息 */
   imageFiles: Record<string, {

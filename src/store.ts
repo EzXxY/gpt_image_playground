@@ -7,7 +7,7 @@ import type {
   TaskRecord,
   ExportData,
 } from './types'
-import { DEFAULT_SETTINGS, DEFAULT_PARAMS } from './types'
+import { DEFAULT_SETTINGS, DEFAULT_PARAMS, maskDefaultSettings, normalizeApiMode, resolveAppSettings, resolveTaskParams } from './types'
 import {
   getAllTasks,
   putTask,
@@ -101,7 +101,7 @@ export const useStore = create<AppState>()(
     (set, get) => ({
       // Settings
       settings: { ...DEFAULT_SETTINGS },
-      setSettings: (s) => set((st) => ({ settings: { ...st.settings, ...s } })),
+      setSettings: (s) => set((st) => ({ settings: resolveAppSettings({ ...st.settings, ...s }) })),
 
       // Input
       prompt: '',
@@ -125,7 +125,7 @@ export const useStore = create<AppState>()(
 
       // Params
       params: { ...DEFAULT_PARAMS },
-      setParams: (p) => set((s) => ({ params: { ...s.params, ...p } })),
+      setParams: (p) => set((s) => ({ params: resolveTaskParams({ ...s.params, ...p }) })),
 
       // Tasks
       tasks: [],
@@ -166,6 +166,25 @@ export const useStore = create<AppState>()(
         settings: state.settings,
         params: state.params,
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState as Partial<AppState> | undefined) ?? {}
+        const persistedSettings = persisted.settings ?? {}
+        const persistedParams = persisted.params ?? {}
+
+        return {
+          ...currentState,
+          ...persisted,
+          settings: resolveAppSettings({
+            ...currentState.settings,
+            ...persistedSettings,
+          }),
+          params: resolveTaskParams({
+            ...currentState.params,
+            ...persistedParams,
+            api_mode: normalizeApiMode((persistedParams as Partial<TaskParams>).api_mode),
+          }),
+        }
+      },
     },
   ),
 )
@@ -221,10 +240,12 @@ export async function submitTask() {
     await storeImage(img.dataUrl)
   }
 
-  const normalizedParams = {
+  const normalizedParams = resolveTaskParams({
     ...params,
+    api_mode: normalizeApiMode(params.api_mode),
     size: normalizeImageSize(params.size) || DEFAULT_PARAMS.size,
-  }
+    n: normalizeApiMode(params.api_mode) === 'responses' ? 1 : params.n,
+  })
   if (normalizedParams.size !== params.size) {
     useStore.getState().setParams({ size: normalizedParams.size })
   }
@@ -318,7 +339,10 @@ function updateTaskInStore(taskId: string, patch: Partial<TaskRecord>) {
 export async function reuseConfig(task: TaskRecord) {
   const { setPrompt, setParams, setInputImages, showToast } = useStore.getState()
   setPrompt(task.prompt)
-  setParams(task.params)
+  setParams({
+    ...task.params,
+    api_mode: normalizeApiMode(task.params.api_mode),
+  })
 
   // 恢复输入图片
   const imgs: InputImage[] = []
@@ -391,8 +415,8 @@ export async function clearAllData() {
   const { setTasks, clearInputImages, setSettings, setParams, showToast } = useStore.getState()
   setTasks([])
   clearInputImages()
-  setSettings({ ...DEFAULT_SETTINGS })
-  setParams({ ...DEFAULT_PARAMS })
+  setSettings(resolveAppSettings())
+  setParams(resolveTaskParams())
   showToast('所有数据已清空', 'success')
 }
 
@@ -447,9 +471,10 @@ export async function exportData() {
     }
 
     const manifest: ExportData = {
-      version: 2,
+      version: 3,
       exportedAt: new Date(exportedAt).toISOString(),
-      settings,
+      settings: maskDefaultSettings(settings),
+      params: useStore.getState().params,
       tasks,
       imageFiles,
     }
@@ -501,7 +526,11 @@ export async function importData(file: File) {
     }
 
     if (data.settings) {
-      useStore.getState().setSettings(data.settings)
+      useStore.getState().setSettings(resolveAppSettings(data.settings))
+    }
+
+    if ((data as { params?: Partial<TaskParams> }).params) {
+      useStore.getState().setParams(resolveTaskParams((data as { params?: Partial<TaskParams> }).params))
     }
 
     const tasks = await getAllTasks()
