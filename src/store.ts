@@ -21,7 +21,6 @@ import {
   storeImage,
   hashDataUrl,
 } from './lib/db'
-import { callImageApi } from './lib/api'
 import { normalizeImageSize } from './lib/size'
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate'
 
@@ -31,8 +30,14 @@ import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate'
 const imageCache = new Map<string, string>()
 const imageOriginalCache = new Map<string, string>()
 
-function toPreviewUrl(image: { dataUrl?: string, serverUrl?: string, thumbServerUrl?: string }): string | undefined {
-  return image.thumbServerUrl || image.serverUrl || image.dataUrl
+function deriveThumbUrl(id: string, image: { serverUrl?: string, thumbServerUrl?: string }): string | undefined {
+  if (image.thumbServerUrl) return image.thumbServerUrl
+  if (image.serverUrl) return `/generated/${id}.thumb.jpg`
+  return undefined
+}
+
+function toPreviewUrl(id: string, image: { dataUrl?: string, serverUrl?: string, thumbServerUrl?: string }): string | undefined {
+  return deriveThumbUrl(id, image) || image.serverUrl || image.dataUrl
 }
 
 function toOriginalUrl(image: { dataUrl?: string, serverUrl?: string }): string | undefined {
@@ -47,7 +52,7 @@ export async function ensureImageCached(id: string): Promise<string | undefined>
   if (imageCache.has(id)) return imageCache.get(id)
   const rec = await getImage(id)
   if (rec) {
-    const displayUrl = toPreviewUrl(rec)
+    const displayUrl = toPreviewUrl(id, rec)
     if (displayUrl) {
       imageCache.set(id, displayUrl)
       return displayUrl
@@ -277,7 +282,7 @@ export async function initStore() {
   const images = await getAllImages()
   for (const img of images) {
     if (referencedIds.has(img.id)) {
-      const displayUrl = toPreviewUrl(img)
+      const displayUrl = toPreviewUrl(img.id, img)
       const originalUrl = toOriginalUrl(img)
       if (displayUrl) imageCache.set(img.id, displayUrl)
       if (originalUrl) imageOriginalCache.set(img.id, originalUrl)
@@ -338,87 +343,25 @@ export async function submitTask() {
   setTasks(newTasks)
   await putTask(task)
 
-  // 异步调用 API
-  executeTask(taskId)
-}
-
-async function persistGeneratedImages(images: string[]) {
-  const response = await fetch('/__local_images/save', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ images: images.map((dataUrl) => ({ dataUrl })) }),
-  })
-
-  if (!response.ok) {
-    throw new Error(`本地图片备份失败：HTTP ${response.status}`)
-  }
-
-  const payload = await response.json() as {
-    items?: Array<{ id: string, serverUrl?: string, serverPath?: string, thumbServerUrl?: string, thumbServerPath?: string, mimeType?: string, thumbMimeType?: string, createdAt?: number }>
-  }
-
-  return payload.items || []
-}
-
-async function executeTask(taskId: string) {
-  const { settings } = useStore.getState()
-  const task = useStore.getState().tasks.find((t) => t.id === taskId)
-  if (!task) return
-
   try {
-    // 获取输入图片 data URLs
-    const inputDataUrls: string[] = []
-    for (const imgId of task.inputImageIds) {
-      const dataUrl = await ensureImageDataUrl(imgId)
-      if (dataUrl) inputDataUrls.push(dataUrl)
-    }
-
-    const result = await callImageApi({
-      settings: resolveAppSettings(settings),
-      prompt: task.prompt,
-      params: task.params,
-      inputImageDataUrls: inputDataUrls,
-    })
-
-    // 存储输出图片（服务器落盘 + 本地 IndexedDB）
-    const serverItems = await persistGeneratedImages(result.images)
-    if (serverItems.length !== result.images.length) {
-      throw new Error('本地图片备份数量异常')
-    }
-
-    const outputIds: string[] = []
-    for (const serverItem of serverItems) {
-      if (!serverItem.id || !serverItem.serverUrl) {
-        throw new Error('本地图片备份返回不完整')
+    const payload = await submitTaskToServer(task)
+    if (Array.isArray(payload.images)) {
+      for (const image of payload.images) {
+        if (!image?.id) continue
+        await putImage({
+          id: image.id,
+          serverUrl: image.serverUrl,
+          serverPath: image.serverPath,
+          thumbServerUrl: image.thumbServerUrl,
+          thumbServerPath: image.thumbServerPath,
+          mimeType: image.mimeType,
+          thumbMimeType: image.thumbMimeType,
+          createdAt: image.createdAt,
+          source: image.source,
+        })
       }
-
-      await putImage({
-        id: serverItem.id,
-        serverUrl: serverItem.serverUrl,
-        serverPath: serverItem.serverPath,
-        thumbServerUrl: serverItem.thumbServerUrl,
-        thumbServerPath: serverItem.thumbServerPath,
-        mimeType: serverItem.mimeType,
-        thumbMimeType: serverItem.thumbMimeType,
-        createdAt: serverItem.createdAt,
-        source: 'generated',
-      })
-      imageCache.set(serverItem.id, serverItem.thumbServerUrl || serverItem.serverUrl)
-      imageOriginalCache.set(serverItem.id, serverItem.serverUrl)
-      outputIds.push(serverItem.id)
     }
-
-    // 更新任务
-    updateTaskInStore(taskId, {
-      outputImages: outputIds,
-      status: 'done',
-      finishedAt: Date.now(),
-      elapsed: Date.now() - task.createdAt,
-    })
-
-    useStore.getState().showToast(`生成完成，共 ${outputIds.length} 张图片`, 'success')
+    startTaskPolling(taskId)
   } catch (err) {
     updateTaskInStore(taskId, {
       status: 'error',
@@ -428,11 +371,123 @@ async function executeTask(taskId: string) {
     })
     useStore.getState().setDetailTaskId(taskId)
   }
+}
 
-  // 释放输入图片的内存缓存（已持久化到 IndexedDB，后续按需从 DB 加载）
+let pollingTasks = new Map<string, number>()
+
+async function submitTaskToServer(task: TaskRecord) {
+  const { settings } = useStore.getState()
+  const inputImagesPayload = [] as Array<{ id: string, dataUrl: string }>
+
   for (const imgId of task.inputImageIds) {
-    imageCache.delete(imgId)
+    const dataUrl = await ensureImageDataUrl(imgId)
+    if (dataUrl) inputImagesPayload.push({ id: imgId, dataUrl })
   }
+
+  const response = await fetch('/api/tasks', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      taskId: task.id,
+      prompt: task.prompt,
+      params: task.params,
+      settings: resolveAppSettings(settings),
+      inputImages: inputImagesPayload,
+    }),
+  })
+
+  const payload = await response.json() as {
+    error?: string
+    task?: TaskRecord
+    images?: Array<{ id: string, serverUrl?: string, serverPath?: string, thumbServerUrl?: string, thumbServerPath?: string, mimeType?: string, thumbMimeType?: string, createdAt?: number, source?: 'upload' | 'generated' }>
+  }
+
+  if (!response.ok) {
+    throw new Error(payload.error || `任务提交失败：HTTP ${response.status}`)
+  }
+
+  return payload
+}
+
+async function syncTaskState(taskId: string) {
+  const response = await fetch(`/api/tasks/${taskId}`, {
+    cache: 'no-store',
+  })
+  const payload = await response.json() as {
+    error?: string
+    task?: TaskRecord
+    images?: Array<{ id: string, serverUrl?: string, serverPath?: string, thumbServerUrl?: string, thumbServerPath?: string, mimeType?: string, thumbMimeType?: string, createdAt?: number, source?: 'upload' | 'generated' }>
+  }
+
+  if (!response.ok) {
+    throw new Error(payload.error || `任务状态获取失败：HTTP ${response.status}`)
+  }
+
+  if (Array.isArray(payload.images)) {
+    for (const image of payload.images) {
+      if (!image?.id) continue
+      await putImage({
+        id: image.id,
+        serverUrl: image.serverUrl,
+        serverPath: image.serverPath,
+        thumbServerUrl: image.thumbServerUrl,
+        thumbServerPath: image.thumbServerPath,
+        mimeType: image.mimeType,
+        thumbMimeType: image.thumbMimeType,
+        createdAt: image.createdAt,
+        source: image.source,
+      })
+      const displayUrl = toPreviewUrl(image.id, image)
+      const originalUrl = toOriginalUrl(image)
+      if (displayUrl) imageCache.set(image.id, displayUrl)
+      if (originalUrl) imageOriginalCache.set(image.id, originalUrl)
+    }
+  }
+
+  if (payload.task) {
+    updateTaskInStore(taskId, payload.task)
+  }
+
+  return payload.task
+}
+
+function startTaskPolling(taskId: string) {
+  if (pollingTasks.has(taskId)) return
+
+  const poll = async () => {
+    try {
+      const task = await syncTaskState(taskId)
+      if (!task) return
+
+      if (task.status === 'done') {
+        pollingTasks.delete(taskId)
+        useStore.getState().showToast(`生成完成，共 ${task.outputImages.length} 张图片`, 'success')
+        return
+      }
+
+      if (task.status === 'error') {
+        pollingTasks.delete(taskId)
+        useStore.getState().setDetailTaskId(taskId)
+        return
+      }
+
+      const timer = window.setTimeout(poll, 1200)
+      pollingTasks.set(taskId, timer)
+    } catch (err) {
+      pollingTasks.delete(taskId)
+      updateTaskInStore(taskId, {
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+        finishedAt: Date.now(),
+      })
+      useStore.getState().setDetailTaskId(taskId)
+    }
+  }
+
+  const timer = window.setTimeout(poll, 800)
+  pollingTasks.set(taskId, timer)
 }
 
 function updateTaskInStore(taskId: string, patch: Partial<TaskRecord>) {

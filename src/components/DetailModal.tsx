@@ -220,6 +220,13 @@ export default function DetailModal() {
                 }
                 alt=""
               />
+              <button
+                type="button"
+                onClick={() => setLightboxImageId(task.outputImages[imageIndex], task.outputImages)}
+                className="absolute bottom-3 right-3 rounded-full bg-black/45 px-3 py-1.5 text-xs text-white backdrop-blur-sm transition hover:bg-black/60"
+              >
+                查看原图
+              </button>
               <div className="absolute top-[15px] flex items-center gap-1.5" style={{ left: imageLabelLeft }}>
                 {currentImageRatio && currentImageSize ? (
                   <>
