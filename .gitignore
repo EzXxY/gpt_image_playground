@@ -2,3 +2,5 @@ node_modules/
 dist/
 dev-proxy.config.json
 .env.local
+
+data/

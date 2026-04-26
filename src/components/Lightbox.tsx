@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
-import { useStore, getCachedImage, ensureImageCached } from '../store'
+import { useStore, ensureImageOriginalUrl } from '../store'
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
 
 const MIN_SCALE = 1
@@ -24,14 +24,9 @@ export default function Lightbox() {
       setSrc('')
       return
     }
-    const cached = getCachedImage(lightboxImageId)
-    if (cached) {
-      setSrc(cached)
-    } else {
-      ensureImageCached(lightboxImageId).then((url) => {
-        if (url) setSrc(url)
-      })
-    }
+    ensureImageOriginalUrl(lightboxImageId).then((url) => {
+      if (url) setSrc(url)
+    })
   }, [lightboxImageId])
 
   // 导航

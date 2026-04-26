@@ -1,0 +1,21 @@
+[Unit]
+Description=GPT Image Playground (npm build + node static/proxy server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/.openclaw/workspace/gpt_image_playground
+Environment=NODE_ENV=production
+Environment=HOST=0.0.0.0
+Environment=PORT=3217
+Environment=API_TARGET=https://anyrouter.top
+ExecStart=/root/.openclaw/workspace/gpt_image_playground/deploy/run-prod.sh
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

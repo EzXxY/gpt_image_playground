@@ -4,10 +4,22 @@ import App from './App'
 import './index.css'
 
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch((error) => {
-      console.error('Service worker registration failed:', error)
-    })
+  window.addEventListener('load', async () => {
+    try {
+      const registrations = await navigator.serviceWorker.getRegistrations()
+      await Promise.all(registrations.map((registration) => registration.unregister()))
+
+      if ('caches' in window) {
+        const keys = await caches.keys()
+        await Promise.all(
+          keys
+            .filter((key) => key.startsWith('gpt-image-playground-'))
+            .map((key) => caches.delete(key)),
+        )
+      }
+    } catch (error) {
+      console.error('Service worker cleanup failed:', error)
+    }
   })
 }
 

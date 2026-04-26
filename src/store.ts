@@ -26,9 +26,18 @@ import { normalizeImageSize } from './lib/size'
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate'
 
 // ===== Image cache =====
-// 内存缓存，id → dataUrl，避免每次从 IndexedDB 读取
+// 内存缓存，id → 可直接用于 <img> 的 src（优先服务器文件 URL）
 
 const imageCache = new Map<string, string>()
+const imageOriginalCache = new Map<string, string>()
+
+function toPreviewUrl(image: { dataUrl?: string, serverUrl?: string, thumbServerUrl?: string }): string | undefined {
+  return image.thumbServerUrl || image.serverUrl || image.dataUrl
+}
+
+function toOriginalUrl(image: { dataUrl?: string, serverUrl?: string }): string | undefined {
+  return image.serverUrl || image.dataUrl
+}
 
 export function getCachedImage(id: string): string | undefined {
   return imageCache.get(id)
@@ -38,10 +47,49 @@ export async function ensureImageCached(id: string): Promise<string | undefined>
   if (imageCache.has(id)) return imageCache.get(id)
   const rec = await getImage(id)
   if (rec) {
-    imageCache.set(id, rec.dataUrl)
-    return rec.dataUrl
+    const displayUrl = toPreviewUrl(rec)
+    if (displayUrl) {
+      imageCache.set(id, displayUrl)
+      return displayUrl
+    }
   }
   return undefined
+}
+
+export async function ensureImageOriginalUrl(id: string): Promise<string | undefined> {
+  if (imageOriginalCache.has(id)) return imageOriginalCache.get(id)
+  const rec = await getImage(id)
+  if (rec) {
+    const originalUrl = toOriginalUrl(rec)
+    if (originalUrl) {
+      imageOriginalCache.set(id, originalUrl)
+      return originalUrl
+    }
+  }
+  return undefined
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result as string)
+    reader.onerror = reject
+    reader.readAsDataURL(blob)
+  })
+}
+
+export async function ensureImageDataUrl(id: string): Promise<string | undefined> {
+  const rec = await getImage(id)
+  if (!rec) return undefined
+  if (rec.dataUrl) return rec.dataUrl
+  if (!rec.serverUrl) return undefined
+
+  const response = await fetch(rec.serverUrl)
+  if (!response.ok) return undefined
+  const blob = await response.blob()
+  const dataUrl = await blobToDataUrl(blob)
+  await putImage({ ...rec, dataUrl })
+  return dataUrl
 }
 
 // ===== Store 类型 =====
@@ -162,10 +210,27 @@ export const useStore = create<AppState>()(
     }),
     {
       name: 'gpt-image-playground',
+      version: 2,
       partialize: (state) => ({
         settings: state.settings,
         params: state.params,
       }),
+      migrate: (persistedState, version) => {
+        const persisted = (persistedState as Partial<AppState> | undefined) ?? {}
+        const persistedParams = (persisted.params as Partial<TaskParams> | undefined) ?? {}
+
+        if (version < 2) {
+          return {
+            ...persisted,
+            params: resolveTaskParams({
+              ...persistedParams,
+              api_mode: DEFAULT_PARAMS.api_mode,
+            }),
+          }
+        }
+
+        return persistedState
+      },
       merge: (persistedState, currentState) => {
         const persisted = (persistedState as Partial<AppState> | undefined) ?? {}
         const persistedSettings = persisted.settings ?? {}
@@ -212,7 +277,10 @@ export async function initStore() {
   const images = await getAllImages()
   for (const img of images) {
     if (referencedIds.has(img.id)) {
-      imageCache.set(img.id, img.dataUrl)
+      const displayUrl = toPreviewUrl(img)
+      const originalUrl = toOriginalUrl(img)
+      if (displayUrl) imageCache.set(img.id, displayUrl)
+      if (originalUrl) imageOriginalCache.set(img.id, originalUrl)
     } else {
       await deleteImage(img.id)
     }
@@ -224,7 +292,9 @@ export async function submitTask() {
   const { settings, prompt, inputImages, params, tasks, setTasks, showToast } =
     useStore.getState()
 
-  if (!settings.apiKey) {
+  const effectiveSettings = resolveAppSettings(settings)
+
+  if (!effectiveSettings.apiKey) {
     showToast('请先在设置中配置 API Key', 'error')
     useStore.getState().setShowSettings(true)
     return
@@ -272,6 +342,26 @@ export async function submitTask() {
   executeTask(taskId)
 }
 
+async function persistGeneratedImages(images: string[]) {
+  const response = await fetch('/__local_images/save', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ images: images.map((dataUrl) => ({ dataUrl })) }),
+  })
+
+  if (!response.ok) {
+    throw new Error(`本地图片备份失败：HTTP ${response.status}`)
+  }
+
+  const payload = await response.json() as {
+    items?: Array<{ id: string, serverUrl?: string, serverPath?: string, thumbServerUrl?: string, thumbServerPath?: string, mimeType?: string, thumbMimeType?: string, createdAt?: number }>
+  }
+
+  return payload.items || []
+}
+
 async function executeTask(taskId: string) {
   const { settings } = useStore.getState()
   const task = useStore.getState().tasks.find((t) => t.id === taskId)
@@ -281,23 +371,43 @@ async function executeTask(taskId: string) {
     // 获取输入图片 data URLs
     const inputDataUrls: string[] = []
     for (const imgId of task.inputImageIds) {
-      const dataUrl = await ensureImageCached(imgId)
+      const dataUrl = await ensureImageDataUrl(imgId)
       if (dataUrl) inputDataUrls.push(dataUrl)
     }
 
     const result = await callImageApi({
-      settings,
+      settings: resolveAppSettings(settings),
       prompt: task.prompt,
       params: task.params,
       inputImageDataUrls: inputDataUrls,
     })
 
-    // 存储输出图片
+    // 存储输出图片（服务器落盘 + 本地 IndexedDB）
+    const serverItems = await persistGeneratedImages(result.images)
+    if (serverItems.length !== result.images.length) {
+      throw new Error('本地图片备份数量异常')
+    }
+
     const outputIds: string[] = []
-    for (const dataUrl of result.images) {
-      const imgId = await storeImage(dataUrl, 'generated')
-      imageCache.set(imgId, dataUrl)
-      outputIds.push(imgId)
+    for (const serverItem of serverItems) {
+      if (!serverItem.id || !serverItem.serverUrl) {
+        throw new Error('本地图片备份返回不完整')
+      }
+
+      await putImage({
+        id: serverItem.id,
+        serverUrl: serverItem.serverUrl,
+        serverPath: serverItem.serverPath,
+        thumbServerUrl: serverItem.thumbServerUrl,
+        thumbServerPath: serverItem.thumbServerPath,
+        mimeType: serverItem.mimeType,
+        thumbMimeType: serverItem.thumbMimeType,
+        createdAt: serverItem.createdAt,
+        source: 'generated',
+      })
+      imageCache.set(serverItem.id, serverItem.thumbServerUrl || serverItem.serverUrl)
+      imageOriginalCache.set(serverItem.id, serverItem.serverUrl)
+      outputIds.push(serverItem.id)
     }
 
     // 更新任务
@@ -347,7 +457,7 @@ export async function reuseConfig(task: TaskRecord) {
   // 恢复输入图片
   const imgs: InputImage[] = []
   for (const imgId of task.inputImageIds) {
-    const dataUrl = await ensureImageCached(imgId)
+    const dataUrl = await ensureImageDataUrl(imgId)
     if (dataUrl) {
       imgs.push({ id: imgId, dataUrl })
     }
@@ -364,7 +474,7 @@ export async function editOutputs(task: TaskRecord) {
   let added = 0
   for (const imgId of task.outputImages) {
     if (inputImages.find((i) => i.id === imgId)) continue
-    const dataUrl = await ensureImageCached(imgId)
+    const dataUrl = await ensureImageDataUrl(imgId)
     if (dataUrl) {
       addInputImage({ id: imgId, dataUrl })
       added++
@@ -463,7 +573,25 @@ export async function exportData() {
     const zipFiles: Record<string, Uint8Array | [Uint8Array, { mtime: Date }]> = {}
 
     for (const img of images) {
-      const { ext, bytes } = dataUrlToBytes(img.dataUrl)
+      let bytes: Uint8Array | null = null
+      let ext = 'png'
+
+      if (img.dataUrl) {
+        const parsed = dataUrlToBytes(img.dataUrl)
+        ext = parsed.ext
+        bytes = parsed.bytes
+      } else if (img.serverUrl) {
+        const response = await fetch(img.serverUrl)
+        if (response.ok) {
+          const blob = await response.blob()
+          const arrayBuffer = await blob.arrayBuffer()
+          bytes = new Uint8Array(arrayBuffer)
+          ext = (blob.type.split('/')[1] || 'png').toLowerCase()
+        }
+      }
+
+      if (!bytes) continue
+
       const path = `images/${img.id}.${ext}`
       const createdAt = img.createdAt ?? imageCreatedAtFallback.get(img.id) ?? exportedAt
       imageFiles[img.id] = { path, createdAt, source: img.source }
